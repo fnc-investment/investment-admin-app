@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investment — Admin App</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header>
+  <h1>🛠 Investment Admin</h1>
+  <div>
+    <button class="outline small" id="themeBtn">🌙 ডার্ক</button>
+    <button class="outline small hidden" id="logoutBtn">লগআউট</button>
+  </div>
+</header>
+<div class="wrap">
+
+  <section id="authView">
+    <div class="card">
+      <h2>অ্যাডমিন লগইন</h2>
+      <p class="muted">আগে User App-এ অ্যাকাউন্ট খুলুন, তারপর Firebase Console থেকে আপনার UID দিয়ে <code>admins</code> collection-এ ডকুমেন্ট তৈরি করুন (README দেখুন)। তারপর সেই মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে এখানে লগইন করুন।</p>
+      <label>মোবাইল নম্বর</label><input id="phoneInput" inputmode="tel" placeholder="01XXXXXXXXX">
+      <label>পাসওয়ার্ড</label><input id="passwordInput" type="password">
+      <p class="error" id="authError"></p>
+      <button id="authBtn" style="width:100%">লগইন</button>
+    </div>
+  </section>
+
+  <section id="appView" class="hidden">
+    <nav class="tabs">
+      <button data-tab="dashboard" class="active">ড্যাশবোর্ড</button>
+      <button data-tab="users">ইউজার</button>
+      <button data-tab="deposits">ডিপোজিট <span id="depCount"></span></button>
+      <button data-tab="withdrawals">উইথড্র <span id="wdCount"></span></button>
+      <button data-tab="plans">প্ল্যান</button>
+      <button data-tab="notify">নোটিফিকেশন পাঠান</button>
+    </nav>
+
+    <div id="tab-dashboard">
+      <div class="grid">
+        <div class="card stat"><div class="label">মোট ইউজার</div><div class="value" id="sUsers">0</div></div>
+        <div class="card stat"><div class="label">মোট ডিপোজিট (অনুমোদিত)</div><div class="value" id="sDeposits">৳0</div></div>
+        <div class="card stat"><div class="label">মোট উইথড্র (অনুমোদিত)</div><div class="value" id="sWithdrawals">৳0</div></div>
+        <div class="card stat"><div class="label">সক্রিয় বিনিয়োগ</div><div class="value" id="sActiveInv">0</div></div>
+        <div class="card stat"><div class="label">পেন্ডিং ডিপোজিট</div><div class="value" id="sPendDep">0</div></div>
+        <div class="card stat"><div class="label">পেন্ডিং উইথড্র</div><div class="value" id="sPendWd">0</div></div>
+      </div>
+    </div>
+
+    <div id="tab-users" class="hidden">
+      <div class="card"><h3>সব ইউজার</h3><input id="userSearch" placeholder="নাম / মোবাইল দিয়ে খুঁজুন"><div id="userList"></div></div>
+    </div>
+
+    <div id="tab-deposits" class="hidden">
+      <div class="card"><h3>ডিপোজিট অনুরোধ</h3>
+      <p class="muted">অনুমোদনের আগে bKash/Nagad/Rocket অ্যাপে TrxID, পরিমাণ ও প্রাপক নম্বর মিলিয়ে যাচাই করুন।</p>
+      <div id="depositList"></div></div>
+    </div>
+
+    <div id="tab-withdrawals" class="hidden">
+      <div class="card"><h3>উইথড্র অনুরোধ</h3>
+      <p class="muted">অনুরোধের সময়ই টাকা ইউজারের ব্যালেন্স থেকে hold করা আছে। টাকা পাঠানোর পর Approve করুন; Reject করলে টাকা ইউজারের ব্যালেন্সে ফেরত যাবে।</p>
+      <div id="withdrawList"></div></div>
+    </div>
+
+    <div id="tab-plans" class="hidden">
+      <div class="card">
+        <h3 id="planFormTitle">নতুন প্ল্যান</h3>
+        <input type="hidden" id="planId">
+        <label>প্ল্যানের নাম</label><input id="planName" placeholder="যেমন: Starter Plan">
+        <label>লাভের হার (%)</label><input id="planPercent" type="number" step="0.1" min="0">
+        <label>লাভের সময়কাল</label>
+        <select id="planPeriod"><option value="daily">প্রতিদিন</option><option value="weekly">প্রতি সপ্তাহে</option><option value="monthly">প্রতি মাসে</option></select>
+        <label>সর্বনিম্ন বিনিয়োগ (টাকা)</label><input id="planMin" type="number" min="1">
+        <label>সর্বোচ্চ বিনিয়োগ (টাকা)</label><input id="planMax" type="number" min="1">
+        <label>মেয়াদ (দিন)</label><input id="planDuration" type="number" min="1">
+        <button id="planSaveBtn" style="width:100%">প্ল্যান সেভ করুন</button>
+        <button class="outline hidden" id="planCancelBtn" style="width:100%;margin-top:8px">বাতিল</button>
+      </div>
+      <div class="card"><h3>সব প্ল্যান</h3><div id="planList"></div></div>
+    </div>
+
+    <div id="tab-notify" class="hidden">
+      <div class="card">
+        <h3>নোটিফিকেশন পাঠান</h3>
+        <label>কার কাছে</label>
+        <select id="noticeTarget"><option value="all">সব ইউজার</option></select>
+        <label>শিরোনাম</label><input id="noticeTitle">
+        <label>বার্তা</label><textarea id="noticeMsg" rows="3"></textarea>
+        <button id="noticeBtn" style="width:100%">পাঠান</button>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
