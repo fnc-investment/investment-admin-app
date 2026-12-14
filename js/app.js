@@ -11,7 +11,12 @@ let openThreadUid = null;
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3400); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
-function phoneToEmail(phone) { return phone.replace(/\D/g, "") + "@investment.local"; }
+function normalizePhone(phone) {
+  let d = String(phone || "").replace(/\D/g, "");
+  if (d.startsWith("880")) d = "0" + d.slice(3);
+  return d;
+}
+function phoneToEmail(phone) { return normalizePhone(phone) + "@investment.local"; }
 function fmtDate(ts) { return ts && ts.toDate ? ts.toDate().toLocaleString("bn-BD") : "—"; }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
@@ -31,15 +36,24 @@ document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
 // ---------- Auth (admin only) ----------
 $("authBtn").onclick = async () => {
   $("authError").textContent = "";
-  try { await auth.signInWithEmailAndPassword(phoneToEmail($("phoneInput").value.trim()), $("passwordInput").value); }
+  if (!/^01\d{9}$/.test(normalizePhone($("phoneInput").value)))
+    { $("authError").textContent = "সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01 দিয়ে শুরু)।"; return; }
+  $("authBtn").disabled = true;
+  try { await auth.signInWithEmailAndPassword(phoneToEmail($("phoneInput").value), $("passwordInput").value); }
   catch (e) { $("authError").textContent = "লগইন ব্যর্থ: নম্বর বা পাসওয়ার্ড ভুল।"; }
+  finally { $("authBtn").disabled = false; }
 };
 $("logoutBtn").onclick = () => auth.signOut();
 
 auth.onAuthStateChanged(async user => {
   unsubs.forEach(u => u()); unsubs = [];
   if (!user) { showApp(false); return; }
-  const adminDoc = await db.collection("admins").doc(user.uid).get();
+  let adminDoc;
+  try { adminDoc = await db.collection("admins").doc(user.uid).get(); }
+  catch (e) {
+    $("authError").textContent = "অ্যাডমিন যাচাই করা যায়নি (নেটওয়ার্ক সমস্যা হতে পারে): " + e.message;
+    await auth.signOut(); return;
+  }
   if (!adminDoc.exists) {
     $("authError").textContent = "⛔ এই অ্যাকাউন্ট অ্যাডমিন নয়। admins collection-এ আপনার UID যোগ করুন।";
     await auth.signOut(); return;
@@ -55,19 +69,19 @@ function showApp(on) {
 function startListeners() {
   unsubs.push(db.collection("users").orderBy("createdAt", "desc").onSnapshot(s => {
     allUsers = s.docs.map(d => ({ id: d.id, ...d.data() })); renderUsers(); renderStats(); renderNoticeTargets(); renderAlerts();
-  }));
+  }, err => { console.warn("users", err.message); toast("ইউজার তালিকা লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("deposits").orderBy("createdAt", "desc").onSnapshot(s => {
     allDeposits = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDeposits(); renderStats(); renderAlerts();
-  }));
+  }, err => { console.warn("deposits", err.message); toast("তালিকা লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("withdrawals").orderBy("createdAt", "desc").onSnapshot(s => {
     allWithdrawals = s.docs.map(d => ({ id: d.id, ...d.data() })); renderWithdrawals(); renderStats(); renderAlerts();
-  }));
+  }, err => { console.warn("withdrawals", err.message); toast("তালিকা লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("claimRequests").orderBy("createdAt", "desc").onSnapshot(s => {
     allClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaims(); renderStats(); renderAlerts();
-  }));
+  }, err => { console.warn("claimRequests", err.message); toast("তালিকা লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => {
     allPlans = s.docs.map(d => ({ id: d.id, ...d.data() })); renderPlans();
-  }));
+  }, err => { console.warn("plans", err.message); toast("প্ল্যান লোড হয়নি: " + err.message); }));
   unsubs.push(db.collection("investments").orderBy("createdAt", "desc").onSnapshot(s => {
     allInvestments = s.docs.map(d => ({ id: d.id, ...d.data() }));
     $("sActiveInv").textContent = allInvestments.filter(i => i.status === "active").length;
@@ -128,8 +142,10 @@ function renderUsers() {
 }
 
 window.toggleBlock = async (uid, status) => {
-  await db.collection("users").doc(uid).update({ status: status === "blocked" ? "active" : "blocked" });
-  toast(status === "blocked" ? "ইউজার আনব্লক হয়েছে।" : "ইউজার ব্লক হয়েছে।");
+  try {
+    await db.collection("users").doc(uid).update({ status: status === "blocked" ? "active" : "blocked" });
+    toast(status === "blocked" ? "ইউজার আনব্লক হয়েছে।" : "ইউজার ব্লক হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
 };
 
 window.adjustBalance = async uid => {
@@ -160,7 +176,7 @@ window.adjustBalance = async uid => {
 
 // ---------- Deposits ----------
 function statusBadge(s) {
-  return `<span class="badge ${s}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[s] || s}</span>`;
+  return `<span class="badge ${esc(s)}">${{ pending: "পেন্ডিং", approved: "অনুমোদিত", rejected: "প্রত্যাখ্যাত" }[s] || s}</span>`;
 }
 function renderDeposits() {
   $("depositList").innerHTML = allDeposits.length ? allDeposits.map(d => `
@@ -226,6 +242,10 @@ window.rejectDeposit = async depId => {
       const dep = depDoc.data();
       if (!dep || dep.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
       tx.update(depRef, { status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      // TrxID মুক্ত করা হয়, যাতে ভুলবশত প্রত্যাখ্যান হলে বা অন্যের
+      // TrxID দিয়ে কেউ আটকে দিলে সঠিক ইউজার আবার সাবমিট করতে পারে।
+      // Approve হওয়া ডিপোজিটের TrxID কখনো মুক্ত হয় না।
+      tx.delete(db.collection("trxIds").doc(dep.trxId));
       tx.set(db.collection("notifications").doc(), {
         userId: dep.userId, title: "ডিপোজিট প্রত্যাখ্যাত",
         message: `${taka(dep.amount)} ডিপোজিট অনুরোধ (TrxID: ${dep.trxId}) প্রত্যাখ্যান করা হয়েছে। সঠিক তথ্য দিয়ে আবার চেষ্টা করুন।`,
@@ -390,21 +410,27 @@ $("planSaveBtn").onclick = async () => {
     durationDays: Number($("planDuration").value),
     seatLimit: Math.max(0, Math.floor(Number($("planSeatLimit").value) || 0))
   };
-  if (!data.name || !(data.profitPercent >= 0) || !data.minAmount || !data.maxAmount || !data.durationDays)
-    return toast("সব ঘর সঠিকভাবে পূরণ করুন।");
+  if (!data.name || data.name.length > 100 || !(data.profitPercent >= 0) || data.profitPercent > 1000
+      || !(data.minAmount > 0) || !(data.maxAmount > 0) || !(data.durationDays >= 1) || data.durationDays > 3650
+      || data.seatLimit > 1000000)
+    return toast("সব ঘর সঠিকভাবে পূরণ করুন (লাভ সর্বোচ্চ ১০০০%, মেয়াদ সর্বোচ্চ ৩৬৫০ দিন)।");
   if (data.minAmount > data.maxAmount) return toast("সর্বনিম্ন পরিমাণ সর্বোচ্চের বেশি হতে পারে না।");
   const id = $("planId").value;
-  if (id) {
-    await db.collection("plans").doc(id).update(data);
-    toast("✅ প্ল্যান আপডেট হয়েছে।");
-  } else {
-    await db.collection("plans").add({
-      ...data, status: "active",
-      createdAt: firebase.firestore.FieldValue.serverTimestamp()
-    });
-    toast("✅ নতুন প্ল্যান তৈরি হয়েছে।");
-  }
-  resetPlanForm();
+  $("planSaveBtn").disabled = true; // ডাবল-ক্লিকে দুটি প্ল্যান রোধ
+  try {
+    if (id) {
+      await db.collection("plans").doc(id).update(data);
+      toast("✅ প্ল্যান আপডেট হয়েছে।");
+    } else {
+      await db.collection("plans").add({
+        ...data, status: "active",
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      toast("✅ নতুন প্ল্যান তৈরি হয়েছে।");
+    }
+    resetPlanForm();
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("planSaveBtn").disabled = false; }
 };
 $("planCancelBtn").onclick = resetPlanForm;
 function resetPlanForm() {
@@ -423,14 +449,16 @@ window.editPlan = id => {
   document.querySelector('[data-tab="plans"]').click();
 };
 window.togglePlan = async (id, status) => {
-  await db.collection("plans").doc(id).update({ status: status === "active" ? "off" : "active" });
-  toast(status === "active" ? "প্ল্যান বন্ধ করা হয়েছে।" : "প্ল্যান চালু করা হয়েছে।");
+  try {
+    await db.collection("plans").doc(id).update({ status: status === "active" ? "off" : "active" });
+    toast(status === "active" ? "প্ল্যান বন্ধ করা হয়েছে।" : "প্ল্যান চালু করা হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
 };
 function renderPlans() {
   const periodBn = { daily: "প্রতিদিন", weekly: "প্রতি সপ্তাহে", monthly: "প্রতি মাসে" };
   $("planList").innerHTML = allPlans.length ? allPlans.map(p => `
     <div class="row"><span><b>${esc(p.name)}</b><br>
-      <span class="muted">${p.profitPercent}% (${periodBn[p.profitPeriod]}) · ${taka(p.minAmount)}–${taka(p.maxAmount)} · ${p.durationDays} দিন<br>
+      <span class="muted">${esc(p.profitPercent)}% (${esc(periodBn[p.profitPeriod] || p.profitPeriod)}) · ${taka(p.minAmount)}–${taka(p.maxAmount)} · ${esc(p.durationDays)} দিন<br>
       সিট: ${planSeats[p.id] || 0}${Number(p.seatLimit || 0) > 0 ? "/" + p.seatLimit : " (সীমাহীন)"} ভর্তি</span></span>
       <span><span class="badge ${p.status === "active" ? "active" : "off"}">${p.status === "active" ? "চালু" : "বন্ধ"}</span><br>
       <button class="small outline" onclick="editPlan('${p.id}')">এডিট</button>
@@ -449,12 +477,17 @@ function renderNoticeTargets() {
 $("noticeBtn").onclick = async () => {
   const title = $("noticeTitle").value.trim(), message = $("noticeMsg").value.trim();
   if (!title || !message) return toast("শিরোনাম ও বার্তা দিন।");
-  await db.collection("notifications").add({
-    userId: $("noticeTarget").value, title, message,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  });
-  $("noticeTitle").value = ""; $("noticeMsg").value = "";
-  toast("✅ নোটিফিকেশন পাঠানো হয়েছে।");
+  if (title.length > 200 || message.length > 2000) return toast("শিরোনাম সর্বোচ্চ ২০০ ও বার্তা সর্বোচ্চ ২০০০ অক্ষর।");
+  $("noticeBtn").disabled = true;
+  try {
+    await db.collection("notifications").add({
+      userId: $("noticeTarget").value, title, message,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    $("noticeTitle").value = ""; $("noticeMsg").value = "";
+    toast("✅ নোটিফিকেশন পাঠানো হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("noticeBtn").disabled = false; }
 };
 
 // ---------- Suspicious alerts (শুধু যাচাইয়ের ইঙ্গিত, অটো-ব্লক নয়) ----------
@@ -564,11 +597,13 @@ function renderWelcomeSettings() {
 $("welcomeSaveBtn").onclick = async () => {
   const amount = Number($("welcomeAmount").value);
   if (!(amount >= 0) || amount > 10000) return toast("পরিমাণ ০ থেকে ৳10,000-এর মধ্যে দিন।");
+  $("welcomeSaveBtn").disabled = true;
   try {
     await db.collection("settings").doc("welcomeBonus")
       .set({ amount, enabled: $("welcomeEnabled").checked });
     toast("✅ ওয়েলকাম বোনাস সেটিংস সেভ হয়েছে।");
   } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("welcomeSaveBtn").disabled = false; }
 };
 function renderWelcomeRequests() {
   $("welcomeList").innerHTML = allWelcomeRequests.length ? allWelcomeRequests.map(r => `
