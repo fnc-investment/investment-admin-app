@@ -3,7 +3,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const REFERRAL_BONUS_PERCENT = 5; // রেফার করা ইউজারের অনুমোদিত ডিপোজিটের ৫%
-let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [], allClaimRequests = [];
+let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [], allClaimRequests = [], allInvestments = [];
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3400); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
@@ -20,7 +20,7 @@ if (localStorage.getItem("theme") === "dark") $("themeBtn").click();
 
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x === b));
-  ["dashboard","users","deposits","withdrawals","claims","plans","notify"]
+  ["dashboard","users","deposits","withdrawals","claims","plans","notify","alerts"]
     .forEach(t => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
 });
 
@@ -50,22 +50,24 @@ function showApp(on) {
 
 function startListeners() {
   unsubs.push(db.collection("users").orderBy("createdAt", "desc").onSnapshot(s => {
-    allUsers = s.docs.map(d => ({ id: d.id, ...d.data() })); renderUsers(); renderStats(); renderNoticeTargets();
+    allUsers = s.docs.map(d => ({ id: d.id, ...d.data() })); renderUsers(); renderStats(); renderNoticeTargets(); renderAlerts();
   }));
   unsubs.push(db.collection("deposits").orderBy("createdAt", "desc").onSnapshot(s => {
-    allDeposits = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDeposits(); renderStats();
+    allDeposits = s.docs.map(d => ({ id: d.id, ...d.data() })); renderDeposits(); renderStats(); renderAlerts();
   }));
   unsubs.push(db.collection("withdrawals").orderBy("createdAt", "desc").onSnapshot(s => {
-    allWithdrawals = s.docs.map(d => ({ id: d.id, ...d.data() })); renderWithdrawals(); renderStats();
+    allWithdrawals = s.docs.map(d => ({ id: d.id, ...d.data() })); renderWithdrawals(); renderStats(); renderAlerts();
   }));
   unsubs.push(db.collection("claimRequests").orderBy("createdAt", "desc").onSnapshot(s => {
-    allClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaims(); renderStats();
+    allClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaims(); renderStats(); renderAlerts();
   }));
   unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => {
     allPlans = s.docs.map(d => ({ id: d.id, ...d.data() })); renderPlans();
   }));
-  unsubs.push(db.collection("investments").where("status", "==", "active").onSnapshot(s => {
-    $("sActiveInv").textContent = s.size;
+  unsubs.push(db.collection("investments").orderBy("createdAt", "desc").onSnapshot(s => {
+    allInvestments = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    $("sActiveInv").textContent = allInvestments.filter(i => i.status === "active").length;
+    renderAlerts();
   }));
 }
 
@@ -168,7 +170,7 @@ window.approveDeposit = async depId => {
           const bonus = Math.floor(dep.amount * REFERRAL_BONUS_PERCENT) / 100;
           tx.update(refRef, { balance: (refDoc.data().balance || 0) + bonus });
           tx.set(db.collection("referrals").doc(), {
-            referrerId: user.referredBy, referredUserId: dep.userId, depositId: depId,
+            referrerId: user.referredBy, referredUserId: dep.userId, referredPhone: user.phone || "", depositId: depId,
             depositAmount: dep.amount, percent: REFERRAL_BONUS_PERCENT, bonus,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
           });
@@ -421,3 +423,58 @@ $("noticeBtn").onclick = async () => {
   $("noticeTitle").value = ""; $("noticeMsg").value = "";
   toast("✅ নোটিফিকেশন পাঠানো হয়েছে।");
 };
+
+// ---------- Suspicious alerts (শুধু যাচাইয়ের ইঙ্গিত, অটো-ব্লক নয়) ----------
+function renderAlerts() {
+  const el = $("alertList"); if (!el) return;
+  const now = Date.now(), DAY = 86400000;
+  const ts = v => v && v.toMillis ? v.toMillis() : 0;
+  const phoneOf = uid => { const u = allUsers.find(x => x.id === uid); return u ? (u.phone || uid) : uid; };
+  const alerts = [];
+  const add = (reason, phone, amount, createdAt) => alerts.push({ reason, phone, amount, createdAt });
+
+  // ২৪ ঘণ্টার বেশি পেন্ডিং অনুরোধ
+  allDeposits.filter(d => d.status === "pending" && now - ts(d.createdAt) > DAY)
+    .forEach(d => add("ডিপোজিট ২৪ ঘণ্টার বেশি পেন্ডিং", d.userPhone || phoneOf(d.userId), d.amount, d.createdAt));
+  allWithdrawals.filter(w => w.status === "pending" && now - ts(w.createdAt) > DAY)
+    .forEach(w => add("উইথড্র ২৪ ঘণ্টার বেশি পেন্ডিং", w.userPhone || phoneOf(w.userId), w.amount, w.createdAt));
+  allClaimRequests.filter(c => c.status === "pending" && now - ts(c.createdAt) > DAY)
+    .forEach(c => add("লাভের অনুরোধ ২৪ ঘণ্টার বেশি পেন্ডিং", phoneOf(c.userId), c.amount, c.createdAt));
+
+  // বড় উইথড্র: hold-সহ মোট ব্যালেন্সের ৮০%-এর বেশি
+  allWithdrawals.filter(w => w.status === "pending").forEach(w => {
+    const u = allUsers.find(x => x.id === w.userId);
+    if (u && w.amount > 0.8 * ((u.balance || 0) + w.amount))
+      add("বড় উইথড্র (ব্যালেন্সের ৮০%-এর বেশি), যাচাই করুন", w.userPhone || phoneOf(w.userId), w.amount, w.createdAt);
+  });
+
+  // ব্যালেন্স আছে কিন্তু অনুমোদিত ডিপোজিট নেই (লাভ/বোনাস/সমন্বয় হতে পারে)
+  allUsers.filter(u => (u.balance || 0) > 0 &&
+      !allDeposits.some(d => d.userId === u.id && d.status === "approved"))
+    .forEach(u => add("ব্যালেন্স আছে কিন্তু অনুমোদিত ডিপোজিট নেই, যাচাই করুন (লাভ/বোনাস/সমন্বয় হতে পারে)", u.phone || u.id, u.balance, u.createdAt));
+
+  // ব্লক করা ইউজারের পেন্ডিং অনুরোধ
+  const blockedIds = new Set(allUsers.filter(u => u.status === "blocked").map(u => u.id));
+  allDeposits.filter(d => d.status === "pending" && blockedIds.has(d.userId))
+    .forEach(d => add("ব্লক করা ইউজারের পেন্ডিং ডিপোজিট", d.userPhone || phoneOf(d.userId), d.amount, d.createdAt));
+  allWithdrawals.filter(w => w.status === "pending" && blockedIds.has(w.userId))
+    .forEach(w => add("ব্লক করা ইউজারের পেন্ডিং উইথড্র", w.userPhone || phoneOf(w.userId), w.amount, w.createdAt));
+  allClaimRequests.filter(c => c.status === "pending" && blockedIds.has(c.userId))
+    .forEach(c => add("ব্লক করা ইউজারের পেন্ডিং লাভের অনুরোধ", phoneOf(c.userId), c.amount, c.createdAt));
+
+  // লাভের অনুরোধ জমা লাভের হিসাবের বেশি
+  allClaimRequests.filter(c => c.status === "pending").forEach(c => {
+    const inv = allInvestments.find(i => i.id === c.investmentId);
+    if (inv && c.amount > Math.floor(accruedProfit(inv) * 100) / 100 + 0.001)
+      add("লাভের অনুরোধ জমা লাভের হিসাবের বেশি", phoneOf(c.userId), c.amount, c.createdAt);
+  });
+
+  const badge = $("alertCount");
+  badge.textContent = alerts.length ? String(alerts.length) : "";
+  badge.classList.toggle("hidden", !alerts.length);
+  el.innerHTML = alerts.length ? alerts
+    .sort((a, b) => ts(b.createdAt) - ts(a.createdAt))
+    .map(a => `<div class="row"><span><b>⚠️ ${esc(a.reason)}</b><br>
+      <span class="muted">${esc(a.phone)} · ${fmtDate(a.createdAt)}</span></span><b>${taka(a.amount)}</b></div>`).join("")
+    : `<p class="muted">কোনো সতর্কতা নেই।</p>`;
+}
