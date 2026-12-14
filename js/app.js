@@ -4,6 +4,8 @@
 const $ = id => document.getElementById(id);
 const REFERRAL_BONUS_PERCENT = 5; // রেফার করা ইউজারের অনুমোদিত ডিপোজিটের ৫%
 let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [], allClaimRequests = [], allInvestments = [];
+let welcomeSettings = null, allWelcomeRequests = [], allRedeemRequests = [], allMessages = [], allCheckins = [], planSeats = {};
+let openThreadUid = null;
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3400); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
@@ -20,7 +22,7 @@ if (localStorage.getItem("theme") === "dark") $("themeBtn").click();
 
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x === b));
-  ["dashboard","users","deposits","withdrawals","claims","plans","notify","alerts"]
+  ["dashboard","users","deposits","withdrawals","claims","bonus","support","plans","notify","alerts"]
     .forEach(t => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
 });
 
@@ -69,6 +71,28 @@ function startListeners() {
     $("sActiveInv").textContent = allInvestments.filter(i => i.status === "active").length;
     renderAlerts();
   }));
+  unsubs.push(db.collection("planSeats").onSnapshot(s => {
+    planSeats = {}; s.docs.forEach(d => planSeats[d.id] = d.data().count || 0);
+    renderPlans();
+  }, err => console.warn("planSeats", err.message)));
+  unsubs.push(db.collection("settings").doc("welcomeBonus").onSnapshot(doc => {
+    welcomeSettings = doc.exists ? doc.data() : null; renderWelcomeSettings();
+  }, err => console.warn("settings", err.message)));
+  unsubs.push(db.collection("welcomeBonusRequests").orderBy("createdAt", "desc").onSnapshot(s => {
+    allWelcomeRequests = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderWelcomeRequests(); renderBonusCount();
+  }, err => console.warn("welcomeBonusRequests", err.message)));
+  unsubs.push(db.collection("pointsRedeemRequests").orderBy("createdAt", "desc").onSnapshot(s => {
+    allRedeemRequests = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderRedeemRequests(); renderBonusCount();
+  }, err => console.warn("pointsRedeemRequests", err.message)));
+  unsubs.push(db.collection("checkins").onSnapshot(s => {
+    allCheckins = s.docs.map(d => d.data()); renderRedeemRequests();
+  }, err => console.warn("checkins", err.message)));
+  unsubs.push(db.collection("messages").orderBy("createdAt", "desc").onSnapshot(s => {
+    allMessages = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderThreads();
+  }, err => console.warn("messages", err.message)));
 }
 
 function renderStats() {
@@ -358,7 +382,8 @@ $("planSaveBtn").onclick = async () => {
     profitPeriod: $("planPeriod").value,
     minAmount: Number($("planMin").value),
     maxAmount: Number($("planMax").value),
-    durationDays: Number($("planDuration").value)
+    durationDays: Number($("planDuration").value),
+    seatLimit: Math.max(0, Math.floor(Number($("planSeatLimit").value) || 0))
   };
   if (!data.name || !(data.profitPercent >= 0) || !data.minAmount || !data.maxAmount || !data.durationDays)
     return toast("সব ঘর সঠিকভাবে পূরণ করুন।");
@@ -379,7 +404,7 @@ $("planSaveBtn").onclick = async () => {
 $("planCancelBtn").onclick = resetPlanForm;
 function resetPlanForm() {
   $("planId").value = ""; $("planFormTitle").textContent = "নতুন প্ল্যান";
-  ["planName","planPercent","planMin","planMax","planDuration"].forEach(i => $(i).value = "");
+  ["planName","planPercent","planMin","planMax","planDuration","planSeatLimit"].forEach(i => $(i).value = "");
   $("planCancelBtn").classList.add("hidden");
 }
 window.editPlan = id => {
@@ -388,6 +413,7 @@ window.editPlan = id => {
   $("planName").value = p.name; $("planPercent").value = p.profitPercent;
   $("planPeriod").value = p.profitPeriod; $("planMin").value = p.minAmount;
   $("planMax").value = p.maxAmount; $("planDuration").value = p.durationDays;
+  $("planSeatLimit").value = p.seatLimit || "";
   $("planCancelBtn").classList.remove("hidden");
   document.querySelector('[data-tab="plans"]').click();
 };
@@ -399,9 +425,11 @@ function renderPlans() {
   const periodBn = { daily: "প্রতিদিন", weekly: "প্রতি সপ্তাহে", monthly: "প্রতি মাসে" };
   $("planList").innerHTML = allPlans.length ? allPlans.map(p => `
     <div class="row"><span><b>${esc(p.name)}</b><br>
-      <span class="muted">${p.profitPercent}% (${periodBn[p.profitPeriod]}) · ${taka(p.minAmount)}–${taka(p.maxAmount)} · ${p.durationDays} দিন</span></span>
+      <span class="muted">${p.profitPercent}% (${periodBn[p.profitPeriod]}) · ${taka(p.minAmount)}–${taka(p.maxAmount)} · ${p.durationDays} দিন<br>
+      সিট: ${planSeats[p.id] || 0}${Number(p.seatLimit || 0) > 0 ? "/" + p.seatLimit : " (সীমাহীন)"} ভর্তি</span></span>
       <span><span class="badge ${p.status === "active" ? "active" : "off"}">${p.status === "active" ? "চালু" : "বন্ধ"}</span><br>
       <button class="small outline" onclick="editPlan('${p.id}')">এডিট</button>
+      <button class="small outline" onclick="fixSeats('${p.id}')">সিট সংখ্যা ঠিক করুন</button>
       <button class="small ${p.status === "active" ? "danger" : ""}" onclick="togglePlan('${p.id}','${p.status}')">${p.status === "active" ? "বন্ধ করুন" : "চালু করুন"}</button></span></div>`).join("")
     : `<p class="muted">কোনো প্ল্যান নেই। উপরে নতুন প্ল্যান তৈরি করুন।</p>`;
 }
@@ -478,3 +506,215 @@ function renderAlerts() {
       <span class="muted">${esc(a.phone)} · ${fmtDate(a.createdAt)}</span></span><b>${taka(a.amount)}</b></div>`).join("")
     : `<p class="muted">কোনো সতর্কতা নেই।</p>`;
 }
+
+// ---------- Plan seats: কাউন্টার ঠিক করা (পুরনো বিনিয়োগের হিসাব বসানো) ----------
+window.fixSeats = async planId => {
+  const actual = allInvestments.filter(i => i.planId === planId).length;
+  const input = prompt(
+    `এই প্ল্যানে মোট বিনিয়োগের রেকর্ড ${actual}টি, কাউন্টারে এখন ${planSeats[planId] || 0}।\nসিটের সঠিক সংখ্যা বসান:`,
+    String(actual));
+  if (input === null) return;
+  const count = Math.floor(Number(input));
+  if (!(count >= 0)) return toast("সঠিক সংখ্যা দিন।");
+  try {
+    await db.collection("planSeats").doc(planId).set({ count });
+    toast("✅ সিট সংখ্যা আপডেট হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+// ---------- Welcome bonus ----------
+function renderBonusCount() {
+  const n = allWelcomeRequests.filter(r => r.status === "pending").length
+    + allRedeemRequests.filter(r => r.status === "pending").length;
+  $("bonusCount").textContent = n ? `(${n})` : "";
+}
+function renderWelcomeSettings() {
+  if (document.activeElement !== $("welcomeAmount"))
+    $("welcomeAmount").value = welcomeSettings ? welcomeSettings.amount : "";
+  $("welcomeEnabled").checked = !!(welcomeSettings && welcomeSettings.enabled);
+}
+$("welcomeSaveBtn").onclick = async () => {
+  const amount = Number($("welcomeAmount").value);
+  if (!(amount >= 0) || amount > 10000) return toast("পরিমাণ ০ থেকে ৳10,000-এর মধ্যে দিন।");
+  try {
+    await db.collection("settings").doc("welcomeBonus")
+      .set({ amount, enabled: $("welcomeEnabled").checked });
+    toast("✅ ওয়েলকাম বোনাস সেটিংস সেভ হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+function renderWelcomeRequests() {
+  $("welcomeList").innerHTML = allWelcomeRequests.length ? allWelcomeRequests.map(r => `
+    <div class="row"><span><b>${taka(r.amount)}</b><br>
+      <span class="muted">${esc(r.userPhone || r.userId)} · ${fmtDate(r.createdAt)}</span></span>
+      <span>${statusBadge(r.status)}
+      ${r.status === "pending" ? `<br><button class="small" onclick="approveWelcome('${r.id}')">Approve</button>
+      <button class="small danger" onclick="rejectWelcome('${r.id}')">Reject</button>` : ""}</span></div>`).join("")
+    : `<p class="muted">কোনো ওয়েলকাম বোনাসের অনুরোধ নেই।</p>`;
+}
+window.approveWelcome = async reqId => {
+  if (!confirm("ওয়েলকাম বোনাস অনুমোদন দিলে টাকা ইউজারের ব্যালেন্সে যোগ হবে। নিশ্চিত?")) return;
+  try {
+    await db.runTransaction(async tx => {
+      const reqRef = db.collection("welcomeBonusRequests").doc(reqId);
+      const reqDoc = await tx.get(reqRef);
+      const req = reqDoc.data();
+      if (!req || req.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      const userRef = db.collection("users").doc(req.userId);
+      const userDoc = await tx.get(userRef);
+      if (!userDoc.exists) throw new Error("ইউজার পাওয়া যায়নি।");
+      tx.update(reqRef, { status: "approved", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.update(userRef, { balance: (userDoc.data().balance || 0) + req.amount });
+      tx.set(db.collection("notifications").doc(), {
+        userId: req.userId, title: "ওয়েলকাম বোনাস 🎁",
+        message: `${taka(req.amount)} ওয়েলকাম বোনাস আপনার ব্যালেন্সে যোগ হয়েছে।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("✅ ওয়েলকাম বোনাস অনুমোদিত।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+window.rejectWelcome = async reqId => {
+  if (!confirm("ওয়েলকাম বোনাসের অনুরোধ প্রত্যাখ্যান করবেন?")) return;
+  try {
+    await db.runTransaction(async tx => {
+      const reqRef = db.collection("welcomeBonusRequests").doc(reqId);
+      const reqDoc = await tx.get(reqRef);
+      const req = reqDoc.data();
+      if (!req || req.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      tx.update(reqRef, { status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(db.collection("notifications").doc(), {
+        userId: req.userId, title: "ওয়েলকাম বোনাস প্রত্যাখ্যাত",
+        message: "আপনার ওয়েলকাম বোনাসের অনুরোধ প্রত্যাখ্যান করা হয়েছে।",
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("অনুরোধ প্রত্যাখ্যান করা হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+// ---------- Points redeem (১০ পয়েন্ট = ৳10) ----------
+// বৈধ চেক-ইন: date সার্ভারের createdAt-এর ঢাকা-তারিখের সঙ্গে মিলতে হবে
+// (ভবিষ্যতের তারিখে আগাম চেক-ইন গোনা হয় না)
+function isValidCheckin(c) {
+  return c.createdAt && c.createdAt.toDate &&
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(c.createdAt.toDate()) === c.date;
+}
+function checkinCount(uid) { return allCheckins.filter(c => c.uid === uid && isValidCheckin(c)).length; }
+function renderRedeemRequests() {
+  const el = $("redeemList"); if (!el) return;
+  el.innerHTML = allRedeemRequests.length ? allRedeemRequests.map(r => {
+    const u = allUsers.find(x => x.id === r.userId);
+    const total = checkinCount(r.userId), redeemed = Number((u && u.redeemedPoints) || 0);
+    return `<div class="row"><span><b>${r.points} পয়েন্ট = ${taka(r.points)}</b><br>
+      <span class="muted">${esc(r.userPhone || r.userId)} · মোট চেক-ইন ${total} · আগের রিডিম ${redeemed} · ব্যবহারযোগ্য ${Math.max(0, total - redeemed)} · ${fmtDate(r.createdAt)}</span></span>
+      <span>${statusBadge(r.status)}
+      ${r.status === "pending" ? `<br><button class="small" onclick="approveRedeem('${r.id}')">Approve</button>
+      <button class="small danger" onclick="rejectRedeem('${r.id}')">Reject</button>` : ""}</span></div>`;
+  }).join("") : `<p class="muted">কোনো পয়েন্ট রিডিমের অনুরোধ নেই।</p>`;
+}
+window.approveRedeem = async reqId => {
+  const req0 = allRedeemRequests.find(r => r.id === reqId);
+  if (!req0) return;
+  // চেক-ইনের সংখ্যা rules দিয়ে গোনা যায় না, তাই approve-এর আগে এখানে
+  // তাজা করে গুনে transaction-এর ভেতরে redeemedPoints-এর সঙ্গে মেলানো হয়।
+  const snap = await db.collection("checkins").where("uid", "==", req0.userId).get();
+  const totalCheckins = snap.docs.filter(d => isValidCheckin(d.data())).length;
+  if (!confirm(`${req0.points} পয়েন্টের বদলে ${taka(req0.points)} ব্যালেন্সে যোগ হবে। ইউজারের মোট চেক-ইন ${totalCheckins}টি। নিশ্চিত?`)) return;
+  try {
+    await db.runTransaction(async tx => {
+      const reqRef = db.collection("pointsRedeemRequests").doc(reqId);
+      const reqDoc = await tx.get(reqRef);
+      const req = reqDoc.data();
+      if (!req || req.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      const userRef = db.collection("users").doc(req.userId);
+      const userDoc = await tx.get(userRef);
+      if (!userDoc.exists) throw new Error("ইউজার পাওয়া যায়নি।");
+      const user = userDoc.data();
+      const redeemed = Number(user.redeemedPoints || 0);
+      if (redeemed + req.points > totalCheckins)
+        throw new Error(`পয়েন্ট পর্যাপ্ত নয়: মোট চেক-ইন ${totalCheckins}, আগের রিডিম ${redeemed}, অনুরোধ ${req.points}।`);
+      tx.update(reqRef, { status: "approved", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.update(userRef, {
+        balance: (user.balance || 0) + req.points,
+        redeemedPoints: redeemed + req.points
+      });
+      tx.set(db.collection("notifications").doc(), {
+        userId: req.userId, title: "পয়েন্ট রিডিম অনুমোদিত ✅",
+        message: `${req.points} পয়েন্টের বদলে ${taka(req.points)} আপনার ব্যালেন্সে যোগ হয়েছে।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("✅ পয়েন্ট রিডিম অনুমোদিত।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+window.rejectRedeem = async reqId => {
+  if (!confirm("পয়েন্ট রিডিমের অনুরোধ প্রত্যাখ্যান করবেন? পয়েন্ট কাটা হবে না।")) return;
+  try {
+    await db.runTransaction(async tx => {
+      const reqRef = db.collection("pointsRedeemRequests").doc(reqId);
+      const reqDoc = await tx.get(reqRef);
+      const req = reqDoc.data();
+      if (!req || req.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      tx.update(reqRef, { status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(db.collection("notifications").doc(), {
+        userId: req.userId, title: "পয়েন্ট রিডিম প্রত্যাখ্যাত",
+        message: `${req.points} পয়েন্ট রিডিমের অনুরোধ প্রত্যাখ্যান করা হয়েছে। পয়েন্ট কাটা হয়নি।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("অনুরোধ প্রত্যাখ্যান করা হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+// ---------- Live support chat ----------
+function renderThreads() {
+  const byUser = {};
+  // allMessages নতুন থেকে পুরনো: প্রথম দেখাটাই থ্রেডের শেষ মেসেজ
+  allMessages.forEach(m => { if (!byUser[m.userId]) byUser[m.userId] = { last: m, count: 0 }; byUser[m.userId].count++; });
+  const threads = Object.values(byUser)
+    .sort((a, b) => (b.last.createdAt?.toMillis?.() || 0) - (a.last.createdAt?.toMillis?.() || 0));
+  const waiting = threads.filter(t => t.last.sender === "user").length;
+  const badge = $("supportCount");
+  badge.textContent = waiting ? String(waiting) : "";
+  badge.classList.toggle("hidden", !waiting);
+  $("threadList").innerHTML = threads.length ? threads.map(t => {
+    const u = allUsers.find(x => x.id === t.last.userId);
+    const who = u ? `${esc(u.name || "")} · ${esc(u.phone || "")}` : esc(t.last.userPhone || t.last.userId);
+    return `<div class="row"><span><b>${who}</b> ${t.last.sender === "user" ? '<span class="badge pending">উত্তর বাকি</span>' : ""}<br>
+      <span class="muted">${t.last.sender === "admin" ? "আপনি: " : ""}${esc(t.last.text.slice(0, 80))} · ${fmtDate(t.last.createdAt)} · মোট ${t.count}টি মেসেজ</span></span>
+      <button class="small outline" onclick="openThread('${t.last.userId}')">খুলুন</button></div>`;
+  }).join("") : `<p class="muted">কোনো সাপোর্ট মেসেজ নেই।</p>`;
+  if (openThreadUid) renderAdminChat();
+}
+window.openThread = uid => {
+  openThreadUid = uid;
+  const u = allUsers.find(x => x.id === uid);
+  $("threadTitle").textContent = "থ্রেড: " + (u ? `${u.name || ""} · ${u.phone || ""}` : uid);
+  $("threadCard").classList.remove("hidden");
+  renderAdminChat();
+};
+function renderAdminChat() {
+  const el = $("adminChatList"); if (!el || !openThreadUid) return;
+  const msgs = allMessages.filter(m => m.userId === openThreadUid)
+    .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
+  el.innerHTML = msgs.length ? msgs.map(m =>
+    `<div class="chat-msg ${m.sender === "admin" ? "me" : "them"}">${esc(m.text)}<span class="chat-time">${m.sender === "admin" ? "অ্যাডমিন · " : ""}${fmtDate(m.createdAt)}</span></div>`
+  ).join("") : `<p class="muted">কোনো মেসেজ নেই।</p>`;
+  el.scrollTop = el.scrollHeight;
+}
+$("adminChatSendBtn").onclick = async () => {
+  const text = $("adminChatInput").value.trim();
+  if (!openThreadUid) return toast("আগে একটি থ্রেড খুলুন।");
+  if (!text) return toast("উত্তর লিখুন।");
+  $("adminChatSendBtn").disabled = true;
+  try {
+    const uDoc = await db.collection("users").doc(openThreadUid).get();
+    if (!uDoc.exists) throw new Error("ইউজার পাওয়া যায়নি।");
+    await db.collection("messages").add({
+      userId: openThreadUid, userPhone: uDoc.data().phone || "", sender: "admin", text,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    $("adminChatInput").value = "";
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("adminChatSendBtn").disabled = false; }
+};
