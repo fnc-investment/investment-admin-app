@@ -5,6 +5,8 @@ const $ = id => document.getElementById(id);
 const REFERRAL_BONUS_PERCENT = 5; // রেফার করা ইউজারের অনুমোদিত ডিপোজিটের ৫%
 let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [], allClaimRequests = [], allInvestments = [];
 let welcomeSettings = null, allWelcomeRequests = [], allRedeemRequests = [], allMessages = [], allCheckins = [], planSeats = {};
+let paymentSettings = null;
+const DEFAULT_BKASH_NUMBER = "01641568707"; // settings/payment সেট না থাকলে এই নম্বর
 let openThreadUid = null;
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3400); }
@@ -78,6 +80,9 @@ function startListeners() {
   unsubs.push(db.collection("settings").doc("welcomeBonus").onSnapshot(doc => {
     welcomeSettings = doc.exists ? doc.data() : null; renderWelcomeSettings();
   }, err => console.warn("settings", err.message)));
+  unsubs.push(db.collection("settings").doc("payment").onSnapshot(doc => {
+    paymentSettings = doc.exists ? doc.data() : null; renderPaymentSettings();
+  }, err => console.warn("settings/payment", err.message)));
   unsubs.push(db.collection("welcomeBonusRequests").orderBy("createdAt", "desc").onSnapshot(s => {
     allWelcomeRequests = s.docs.map(d => ({ id: d.id, ...d.data() }));
     renderWelcomeRequests(); renderBonusCount();
@@ -520,6 +525,29 @@ window.fixSeats = async planId => {
     await db.collection("planSeats").doc(planId).set({ count });
     toast("✅ সিট সংখ্যা আপডেট হয়েছে।");
   } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+// ---------- Deposit bKash number (settings/payment) ----------
+function renderPaymentSettings() {
+  const num = (paymentSettings && paymentSettings.bKash) || DEFAULT_BKASH_NUMBER;
+  $("payCurrentNumber").textContent = num +
+    (paymentSettings && paymentSettings.bKash ? "" : " (ডিফল্ট, এখনো সেভ করা হয়নি)");
+  if (document.activeElement !== $("payBkash")) $("payBkash").value = num;
+  if (document.activeElement !== $("payInstructions"))
+    $("payInstructions").value = (paymentSettings && paymentSettings.instructions) || "";
+}
+renderPaymentSettings();
+$("paySaveBtn").onclick = async () => {
+  const bKash = $("payBkash").value.replace(/\D/g, "");
+  const instructions = $("payInstructions").value.trim();
+  if (!/^01\d{9}$/.test(bKash)) return toast("সঠিক বিকাশ নম্বর দিন (01 দিয়ে শুরু, মোট ১১ সংখ্যা)।");
+  if (instructions.length > 500) return toast("নির্দেশনা সর্বোচ্চ ৫০০ অক্ষর।");
+  $("paySaveBtn").disabled = true;
+  try {
+    await db.collection("settings").doc("payment").set({ bKash, instructions });
+    toast("✅ ডিপোজিটের বিকাশ নম্বর সেভ হয়েছে: " + bKash);
+  } catch (e) { toast("সমস্যা: " + e.message); }
+  finally { $("paySaveBtn").disabled = false; }
 };
 
 // ---------- Welcome bonus ----------
