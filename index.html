@@ -58,8 +58,17 @@
     </div>
 
     <div id="tab-deposits" class="hidden">
+      <div class="card">
+        <h3>💳 ডিপোজিটের বিকাশ নম্বর</h3>
+        <p class="muted">ডিপোজিট শুধু বিকাশে হবে। ইউজার পরিমাণ দেওয়ার পর এই নম্বরটাই দেখতে পাবে, এখানে Send Money করে TrxID সাবমিট করবে। নম্বর বদলালে এখান থেকে সেভ করুন।</p>
+        <p>বর্তমান নম্বর: <b id="payCurrentNumber">—</b></p>
+        <label>বিকাশ নম্বর (01XXXXXXXXX)</label><input id="payBkash" inputmode="tel" placeholder="01XXXXXXXXX">
+        <label>ইউজারের জন্য নির্দেশনা (ঐচ্ছিক, সর্বোচ্চ ৫০০ অক্ষর)</label>
+        <textarea id="payInstructions" rows="2" maxlength="500" placeholder="যেমন: Send Money করে TrxID বসান।"></textarea>
+        <button id="paySaveBtn" style="width:100%">বিকাশ নম্বর সেভ করুন</button>
+      </div>
       <div class="card"><h3>ডিপোজিট অনুরোধ</h3>
-      <p class="muted">অনুমোদনের আগে bKash/Nagad/Rocket অ্যাপে TrxID, পরিমাণ ও প্রাপক নম্বর মিলিয়ে যাচাই করুন।</p>
+      <p class="muted">অনুমোদনের আগে বিকাশ অ্যাপে TrxID, পরিমাণ ও প্রাপক নম্বর মিলিয়ে যাচাই করুন।</p>
       <div id="depositList"></div></div>
     </div>
 
