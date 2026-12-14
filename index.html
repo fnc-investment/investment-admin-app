@@ -33,6 +33,7 @@
       <button data-tab="users">ইউজার</button>
       <button data-tab="deposits">ডিপোজিট <span id="depCount"></span></button>
       <button data-tab="withdrawals">উইথড্র <span id="wdCount"></span></button>
+      <button data-tab="claims">লাভের অনুরোধ <span id="claimCount"></span></button>
       <button data-tab="plans">প্ল্যান</button>
       <button data-tab="notify">নোটিফিকেশন পাঠান</button>
     </nav>
@@ -45,6 +46,7 @@
         <div class="card stat"><div class="label">সক্রিয় বিনিয়োগ</div><div class="value" id="sActiveInv">0</div></div>
         <div class="card stat"><div class="label">পেন্ডিং ডিপোজিট</div><div class="value" id="sPendDep">0</div></div>
         <div class="card stat"><div class="label">পেন্ডিং উইথড্র</div><div class="value" id="sPendWd">0</div></div>
+        <div class="card stat"><div class="label">পেন্ডিং লাভের অনুরোধ</div><div class="value" id="sPendClaim">0</div></div>
       </div>
     </div>
 
@@ -62,6 +64,12 @@
       <div class="card"><h3>উইথড্র অনুরোধ</h3>
       <p class="muted">অনুরোধের সময়ই টাকা ইউজারের ব্যালেন্স থেকে hold করা আছে। টাকা পাঠানোর পর Approve করুন; Reject করলে টাকা ইউজারের ব্যালেন্সে ফেরত যাবে।</p>
       <div id="withdrawList"></div></div>
+    </div>
+
+    <div id="tab-claims" class="hidden">
+      <div class="card"><h3>লাভের অনুরোধ</h3>
+      <p class="muted">Approve করলে অ্যাপ জমা লাভ আবার হিসাব করে মেলাবে; অনুরোধের পরিমাণ জমা লাভের বেশি হলে অনুমোদন হবে না। অনুমোদন হলে পরিমাণটা ইউজারের ব্যালেন্স ও মোট লাভে যোগ হবে। Reject করলে ব্যালেন্সে কোনো বদল হবে না।</p>
+      <div id="claimList"></div></div>
     </div>
 
     <div id="tab-plans" class="hidden">
