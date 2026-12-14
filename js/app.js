@@ -3,7 +3,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const REFERRAL_BONUS_PERCENT = 5; // রেফার করা ইউজারের অনুমোদিত ডিপোজিটের ৫%
-let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [];
+let unsubs = [], allUsers = [], allDeposits = [], allWithdrawals = [], allPlans = [], allClaimRequests = [];
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 3400); }
 function taka(n) { return "৳" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
@@ -20,7 +20,7 @@ if (localStorage.getItem("theme") === "dark") $("themeBtn").click();
 
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach(x => x.classList.toggle("active", x === b));
-  ["dashboard","users","deposits","withdrawals","plans","notify"]
+  ["dashboard","users","deposits","withdrawals","claims","plans","notify"]
     .forEach(t => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
 });
 
@@ -58,6 +58,9 @@ function startListeners() {
   unsubs.push(db.collection("withdrawals").orderBy("createdAt", "desc").onSnapshot(s => {
     allWithdrawals = s.docs.map(d => ({ id: d.id, ...d.data() })); renderWithdrawals(); renderStats();
   }));
+  unsubs.push(db.collection("claimRequests").orderBy("createdAt", "desc").onSnapshot(s => {
+    allClaimRequests = s.docs.map(d => ({ id: d.id, ...d.data() })); renderClaims(); renderStats();
+  }));
   unsubs.push(db.collection("plans").orderBy("createdAt", "desc").onSnapshot(s => {
     allPlans = s.docs.map(d => ({ id: d.id, ...d.data() })); renderPlans();
   }));
@@ -74,6 +77,8 @@ function renderStats() {
   const pw = allWithdrawals.filter(w => w.status === "pending").length;
   $("sPendDep").textContent = pd; $("sPendWd").textContent = pw;
   $("depCount").textContent = pd ? `(${pd})` : ""; $("wdCount").textContent = pw ? `(${pw})` : "";
+  const pc = allClaimRequests.filter(c => c.status === "pending").length;
+  $("sPendClaim").textContent = pc; $("claimCount").textContent = pc ? `(${pc})` : "";
 }
 
 // ---------- Users ----------
@@ -137,7 +142,8 @@ function renderDeposits() {
 }
 
 window.approveDeposit = async depId => {
-  if (!confirm("TrxID, পরিমাণ ও প্রাপক নম্বর যাচাই করেছেন তো? অনুমোদন দিলে ব্যালেন্স যোগ হবে।")) return;
+  const dep0 = allDeposits.find(d => d.id === depId);
+  if (!confirm(`TrxID, পরিমাণ, প্রাপক নম্বর এবং প্রেরকের নম্বর (${dep0 ? (dep0.userPhone || "অজানা") : "অজানা"}) যাচাই করেছেন তো? প্রেরকের নম্বর এই ইউজারের নম্বরের সঙ্গে না মিললে Approve করবেন না, অন্যের পেমেন্টের TrxID হতে পারে। অনুমোদন দিলে ব্যালেন্স যোগ হবে।`)) return;
   try {
     await db.runTransaction(async tx => {
       const depRef = db.collection("deposits").doc(depId);
@@ -180,16 +186,23 @@ window.approveDeposit = async depId => {
 
 window.rejectDeposit = async depId => {
   if (!confirm("এই ডিপোজিট প্রত্যাখ্যান করবেন?")) return;
-  const dep = allDeposits.find(d => d.id === depId);
-  await db.collection("deposits").doc(depId).update({
-    status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp()
-  });
-  if (dep) await db.collection("notifications").add({
-    userId: dep.userId, title: "ডিপোজিট প্রত্যাখ্যাত",
-    message: `${taka(dep.amount)} ডিপোজিট অনুরোধ (TrxID: ${dep.trxId}) প্রত্যাখ্যান করা হয়েছে। সঠিক তথ্য দিয়ে আবার চেষ্টা করুন।`,
-    createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  });
-  toast("ডিপোজিট প্রত্যাখ্যান করা হয়েছে।");
+  try {
+    // transaction-এ pending যাচাই: approve হয়ে যাওয়া ডিপোজিট পরে
+    // reject করে রেকর্ড উল্টে দেওয়া যাবে না।
+    await db.runTransaction(async tx => {
+      const depRef = db.collection("deposits").doc(depId);
+      const depDoc = await tx.get(depRef);
+      const dep = depDoc.data();
+      if (!dep || dep.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      tx.update(depRef, { status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(db.collection("notifications").doc(), {
+        userId: dep.userId, title: "ডিপোজিট প্রত্যাখ্যাত",
+        message: `${taka(dep.amount)} ডিপোজিট অনুরোধ (TrxID: ${dep.trxId}) প্রত্যাখ্যান করা হয়েছে। সঠিক তথ্য দিয়ে আবার চেষ্টা করুন।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("ডিপোজিট প্রত্যাখ্যান করা হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
 };
 
 // ---------- Withdrawals (hold-on-request) ----------
@@ -242,6 +255,96 @@ window.rejectWithdraw = async wdId => {
       });
     });
     toast("উইথড্র প্রত্যাখ্যান, টাকা ফেরত গেছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+// ---------- Claim requests (পথ A: লাভের অনুরোধ) ----------
+// User App-এর accruedProfit-এর একই সূত্র: profitPercent প্রতি profitPeriod-এ
+// (daily=1 দিন, weekly=7, monthly=30), মেয়াদ শেষ হলে আর লাভ জমে না।
+function periodDays(p) { return p === "weekly" ? 7 : p === "monthly" ? 30 : 1; }
+function accruedProfit(inv, now = Date.now()) {
+  if (!inv.startDate) return 0;
+  const start = inv.startDate.toMillis ? inv.startDate.toMillis() : inv.startDate;
+  const elapsedDays = Math.min((now - start) / 86400000, inv.durationDays);
+  if (elapsedDays <= 0) return 0;
+  const periods = Math.floor(elapsedDays / periodDays(inv.profitPeriod));
+  const total = inv.amount * (inv.profitPercent / 100) * periods;
+  return Math.max(0, total - (inv.claimedAmount || 0));
+}
+
+function renderClaims() {
+  $("claimList").innerHTML = allClaimRequests.length ? allClaimRequests.map(c => {
+    const u = allUsers.find(x => x.id === c.userId);
+    const who = u ? `${esc(u.name || "")} · ${esc(u.phone || "")}` : esc(c.userId);
+    return `<div class="row"><span><b>${taka(c.amount)}</b> · ${esc(c.planName || "")}<br>
+      <span class="muted">${who} · ${fmtDate(c.createdAt)}</span></span>
+      <span>${statusBadge(c.status)}
+      ${c.status === "pending" ? `<br><button class="small" onclick="approveClaim('${c.id}')">Approve</button>
+      <button class="small danger" onclick="rejectClaim('${c.id}')">Reject</button>` : ""}</span></div>`;
+  }).join("") : `<p class="muted">কোনো লাভের অনুরোধ নেই।</p>`;
+}
+
+window.approveClaim = async claimId => {
+  if (!confirm("লাভের হিসাব যাচাই করে অনুমোদন দেবেন? অনুমোদন দিলে পরিমাণটা ইউজারের ব্যালেন্সে যোগ হবে।")) return;
+  try {
+    await db.runTransaction(async tx => {
+      const claimRef = db.collection("claimRequests").doc(claimId);
+      const claimDoc = await tx.get(claimRef);
+      const claim = claimDoc.data();
+      if (!claim || claim.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      const invRef = db.collection("investments").doc(claim.investmentId);
+      const userRef = db.collection("users").doc(claim.userId);
+      const [invDoc, userDoc] = await Promise.all([tx.get(invRef), tx.get(userRef)]);
+      if (!invDoc.exists) throw new Error("বিনিয়োগটি পাওয়া যায়নি।");
+      if (!userDoc.exists) throw new Error("ইউজার পাওয়া যায়নি।");
+      const inv = invDoc.data(), user = userDoc.data();
+      if (inv.userId !== claim.userId) throw new Error("বিনিয়োগটি এই ইউজারের নয়।");
+      // জমা লাভ আবার হিসাব করে মেলানো: অনুরোধের পরিমাণ তার বেশি হলে থামা
+      const due = Math.floor(accruedProfit(inv) * 100) / 100;
+      if (!(claim.amount > 0) || claim.amount > due + 0.001)
+        throw new Error(`অনুরোধের পরিমাণ ${taka(claim.amount)} জমা লাভ ${taka(due)}-এর বেশি। অনুমোদন দেওয়া যাবে না।`);
+      const matured = inv.startDate && (Date.now() - inv.startDate.toMillis()) / 86400000 >= inv.durationDays;
+      tx.update(claimRef, { status: "approved", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.update(invRef, {
+        claimedAmount: (inv.claimedAmount || 0) + claim.amount,
+        lastClaimedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        status: (matured || inv.status === "completed") ? "completed" : "active"
+      });
+      tx.update(userRef, {
+        balance: (user.balance || 0) + claim.amount,
+        totalProfit: (user.totalProfit || 0) + claim.amount
+      });
+      tx.set(db.collection("profits").doc(), {
+        userId: claim.userId, investmentId: claim.investmentId,
+        planName: claim.planName || inv.planName, amount: claim.amount,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      tx.set(db.collection("notifications").doc(), {
+        userId: claim.userId, title: "লাভ অনুমোদিত ✅",
+        message: `${taka(claim.amount)} লাভ আপনার ব্যালেন্সে যোগ হয়েছে।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("✅ লাভ অনুমোদিত, ব্যালেন্সে যোগ হয়েছে।");
+  } catch (e) { toast("সমস্যা: " + e.message); }
+};
+
+window.rejectClaim = async claimId => {
+  if (!confirm("এই লাভের অনুরোধ প্রত্যাখ্যান করবেন? ব্যালেন্সে কোনো বদল হবে না।")) return;
+  try {
+    await db.runTransaction(async tx => {
+      const claimRef = db.collection("claimRequests").doc(claimId);
+      const claimDoc = await tx.get(claimRef);
+      const claim = claimDoc.data();
+      if (!claim || claim.status !== "pending") throw new Error("এই অনুরোধ আর পেন্ডিং নেই।");
+      tx.update(claimRef, { status: "rejected", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
+      tx.set(db.collection("notifications").doc(), {
+        userId: claim.userId, title: "লাভের অনুরোধ প্রত্যাখ্যাত",
+        message: `${taka(claim.amount)} লাভের অনুরোধ প্রত্যাখ্যান করা হয়েছে। সমস্যা মনে হলে অ্যাডমিনের সঙ্গে যোগাযোগ করুন।`,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    toast("লাভের অনুরোধ প্রত্যাখ্যান করা হয়েছে।");
   } catch (e) { toast("সমস্যা: " + e.message); }
 };
 
